@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My AI Drawing Friend</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Lucide Icons for better aesthetics -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom font for a friendly, playful look */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fc;
+        }
+        /* Custom spinner style (Tailwind doesn't have a simple spinner component) */
+        .spinner {
+            border: 6px solid #f3f3f3;
+            border-top: 6px solid #3b82f6; /* Blue */
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        /* Style for the button, adding depth */
+        .primary-btn {
+            box-shadow: 0 4px 0 0 #ef4444; /* Red shadow */
+            transition: all 0.1s ease;
+        }
+        .primary-btn:active {
+            box-shadow: 0 2px 0 0 #ef4444;
+            transform: translateY(2px);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-xl p-6 md:p-10 border-4 border-blue-400">
+        <header class="text-center mb-6">
+            <div class="text-4xl font-black text-red-500 flex items-center justify-center space-x-2">
+                <i data-lucide="sparkles" class="w-8 h-8"></i>
+                <span>My Drawing Friend</span>
+            </div>
+            <p class="text-gray-500 mt-2 text-lg">Tell the AI what to draw, and it will make a simple picture!</p>
+        </header>
+
+        <!-- Input Area -->
+        <div class="mb-6 flex flex-col space-y-3">
+            <label for="prompt" class="text-lg font-semibold text-gray-700">What should I draw?</label>
+            <textarea id="prompt" rows="2" placeholder="e.g., A happy yellow star with a smile, A big green dinosaur"
+                      class="w-full p-3 border-2 border-yellow-300 rounded-xl focus:border-blue-500 focus:ring-blue-500 resize-none text-lg"></textarea>
+            
+            <button id="generateBtn"
+                    class="primary-btn bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-6 rounded-xl transition duration-200 flex items-center justify-center space-x-2">
+                <i data-lucide="palette" class="w-6 h-6"></i>
+                <span>Generate Drawing!</span>
+            </button>
+        </div>
+
+        <!-- Drawing Output Area -->
+        <div class="border-4 border-dashed border-gray-300 rounded-xl p-4 min-h-[300px] flex items-center justify-center bg-gray-50 relative">
+            
+            <!-- Initial/Placeholder Message -->
+            <div id="initialMessage" class="text-center text-gray-400">
+                <i data-lucide="image" class="w-16 h-16 mx-auto mb-2"></i>
+                <p class="text-lg">Your awesome drawing will appear here!</p>
+            </div>
+
+            <!-- Loading Spinner -->
+            <div id="loading" class="hidden flex flex-col items-center justify-center">
+                <div class="spinner"></div>
+                <p class="mt-4 text-blue-600 font-semibold">The AI is drawing...</p>
+            </div>
+
+            <!-- Generated Image -->
+            <img id="generatedImage" class="hidden max-w-full max-h-[280px] rounded-lg shadow-lg object-contain" alt="Generated AI Drawing">
+
+            <!-- Error Message Box -->
+            <div id="errorBox" class="hidden bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative text-center" role="alert">
+                <strong class="font-bold">Oh No!</strong>
+                <span class="block sm:inline" id="errorMessage"></span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const promptInput = document.getElementById('prompt');
+        const generateBtn = document.getElementById('generateBtn');
+        const initialMessage = document.getElementById('initialMessage');
+        const loading = document.getElementById('loading');
+        const generatedImage = document.getElementById('generatedImage');
+        const errorBox = document.getElementById('errorBox');
+        const errorMessage = document.getElementById('errorMessage');
+
+        // IMPORTANT: For local testing or deployment (like GitHub Pages), 
+        // replace the empty string with your actual Google AI API Key.
+        // If running in the current Canvas environment, leave it empty.
+        const apiKey = "AI Drawing Friend for Kids-cGCwSnoT32yGf6zo"; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`;
+
+        // Utility function for exponential backoff retry logic
+        async function fetchWithRetry(url, options, maxRetries = 5) {
+            let lastError = null;
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.status === 429 && i < maxRetries - 1) {
+                        // Too Many Requests, implement exponential backoff
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+                    if (!response.ok) {
+                        const errorBody = await response.json();
+                        throw new Error(`API Error: ${response.statusText} - ${JSON.stringify(errorBody)}`);
+                    }
+                    return response;
+                } catch (error) {
+                    lastError = error;
+                    if (i === maxRetries - 1) {
+                        throw lastError; // Throw on final failed attempt
+                    }
+                    const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        }
+
+        async function generateDrawing() {
+            const userPrompt = promptInput.value.trim();
+            if (!userPrompt) {
+                // Using a custom message box instead of alert()
+                showError("Please tell the AI what you want to draw!");
+                return;
+            }
+
+            // --- CRITICAL STEP: PROMPT ENGINEERING FOR KIDS ---
+            // We append instructions to force a simple, easy-to-understand drawing style.
+            const fullPrompt = `simple, minimalist, line art, crayon drawing of ${userPrompt}, cartoon style, basic shapes, primary colors, white background, for a children's book, no text or labels.`;
+
+            // UI State: Loading
+            initialMessage.classList.add('hidden');
+            generatedImage.classList.add('hidden');
+            errorBox.classList.add('hidden');
+            loading.classList.remove('hidden');
+            generateBtn.disabled = true;
+
+            try {
+                const payload = {
+                    instances: [{
+                        prompt: fullPrompt,
+                    }],
+                    parameters: {
+                        sampleCount: 1,
+                        outputMimeType: "image/png"
+                    }
+                };
+
+                const response = await fetchWithRetry(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                
+                // Check if the response contains the image data
+                if (result.predictions && result.predictions.length > 0 && result.predictions[0].bytesBase64Encoded) {
+                    const base64Data = result.predictions[0].bytesBase64Encoded;
+                    const imageUrl = `data:image/png;base64,${base64Data}`;
+                    
+                    // UI State: Success
+                    generatedImage.src = imageUrl;
+                    generatedImage.classList.remove('hidden');
+                } else {
+                    // UI State: API success but no image generated (e.g., safety block)
+                    showError("The AI couldn't draw that. Please try a different idea!");
+                }
+            } catch (e) {
+                console.error("Drawing Generation Failed:", e);
+                // UI State: Network or Server Error
+                showError("Something went wrong! Maybe try simplifying your prompt or check your connection.");
+            } finally {
+                // UI State: Finished
+                loading.classList.add('hidden');
+                generateBtn.disabled = false;
+                // Re-render icons after DOM manipulation
+                lucide.createIcons(); 
+            }
+        }
+
+        function showError(message) {
+            errorMessage.textContent = message;
+            errorBox.classList.remove('hidden');
+            generatedImage.classList.add('hidden');
+            initialMessage.classList.add('hidden');
+        }
+
+        // Attach event listener
+        generateBtn.addEventListener('click', generateDrawing);
+
+        // Initialize Lucide icons on load
+        window.onload = () => {
+             lucide.createIcons();
+        };
+
+    </script>
+</body>
+</html>
